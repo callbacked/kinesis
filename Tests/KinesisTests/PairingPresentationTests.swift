@@ -12,6 +12,8 @@ import Testing
     let unfinished = PairingPresentation(PairingInput(hasRememberedBand: true, bandName: "Meta Band 00BC"))
     #expect(unfinished.headline == "setup incomplete" && unfinished.bandName == "Meta Band 00BC")
     #expect(unfinished.buttonTitle == "pair band" && unfinished.dimsArtwork)
+    let saved = PairingPresentation(PairingInput(hasRememberedBand: true, hasIdentity: true))
+    #expect(saved.reconnectOnly && saved.buttonTitle == "reconnect")
     let distrusted = PairingPresentation(PairingInput(hasRememberedBand: true, bandName: "Meta Band 00BC", identityRejected: true))
     #expect(distrusted.headline == "pair it again")
 }

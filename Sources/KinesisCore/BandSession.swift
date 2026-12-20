@@ -3,6 +3,14 @@ import Foundation
 import OSLog
 import Security
 
+/// EndLinkSetup omitted its status. This is not an acknowledgement or a trust rejection.
+public struct BandLinkUnavailable: LocalizedError {
+    public init() {}
+    public var errorDescription: String? {
+        "The band didn’t confirm the connection. If another device is using the band, disconnect it and try again."
+    }
+}
+
 /// The observed band handshake and input subscription. It never exports session keys.
 public final class BandSession {
     private let privateKey: P256.KeyAgreement.PrivateKey
@@ -526,6 +534,7 @@ public final class BandSession {
             outgoing.append(try encrypt(BandWire.frame(channel: rawChannel & 0x7fff, words: [0x03001000])))
         } else if kind == 0x02001000, frame.channel == 0x8001, endLinkSent {
             let fields = try ProtoFields(frame.payload)
+            guard fields.contains(1) else { throw BandLinkUnavailable() }
             guard try fields.requiredInteger(1) == 1, try fields.bytes(2).count == 16 else {
                 throw BandProtocolError("Unexpected band link setup response")
             }
@@ -602,6 +611,7 @@ public final class BandSession {
         }
         if kind == 0x02001000, frame.channel == 0x8001, setupStage == .link, !stopping {
             let fields = try ProtoFields(frame.payload)
+            guard fields.contains(1) else { throw BandLinkUnavailable() }
             guard try fields.requiredInteger(1) == 1 else {
                 throw BandProtocolError("The band couldn't finish setting up the connection. Try reconnecting.")
             }
