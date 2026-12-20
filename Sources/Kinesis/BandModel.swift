@@ -350,6 +350,7 @@ final class BandModel: ObservableObject {
     private var retry: Task<Void, Never>?
     private var scanPending = false
     private var claimedThisRun = false
+    private var pairReconnectOnly = false
     private var celebration: Task<Void, Never>?
     private var ticker: AnyCancellable?
     private var sleepObserver: AnyCancellable?
@@ -633,8 +634,8 @@ final class BandModel: ObservableObject {
             route: pairRoute, stage: enrollmentStage, failure: pairFailure, failedStep: pairFailedStep,
             emptyScans: emptyScans, hasRememberedBand: !selectedAddress.isEmpty,
             bandName: selectedAddress.isEmpty ? nil : bandName, identityRejected: hasBandIdentity && bandRejectsIdentity,
-            claimedThisRun: claimedThisRun, awaitingSystemPairing: awaitingSystemPairing,
-            hasSavedSession: hasSavedMetaSession, canPair: canPair))
+            claimedThisRun: claimedThisRun || pairReconnectOnly, awaitingSystemPairing: awaitingSystemPairing,
+            hasSavedSession: hasSavedMetaSession, canPair: canPair, hasIdentity: hasBandIdentity))
     }
 
     /// Stops a pair run at any stage. A run that never reached the band just ends.
@@ -651,8 +652,9 @@ final class BandModel: ObservableObject {
     /// stored identity unlocks on connect. A mismatch, a persistent legacy
     /// rejection, or a factory-fresh band auto-enrolls with the saved Meta
     /// session (the sign-in sheet appears only without one) and reconnects.
-    func pairBand() {
+    func pairBand(usingSavedIdentity: Bool = false) {
         guard !busy, !quitting, !sleeping, enrollmentStage == .idle else { return }
+        pairReconnectOnly = !selectedAddress.isEmpty && (pairFailedStep == .ready || usingSavedIdentity)
         disconnect()
         error = nil
         pairFailure = nil
@@ -660,7 +662,10 @@ final class BandModel: ObservableObject {
         claimedThisRun = false
         pendingRelogin = false
         pairAttempts = 0
-        if selectedAddress.isEmpty {
+        if pairReconnectOnly {
+            // A retry after a confirmed claim must never start another ownership change.
+            startPairConnect()
+        } else if selectedAddress.isEmpty {
             pairRoute = .scanning
             run(.scan)
         } else if BandIdentity.exists(for: selectedAddress) {
@@ -1092,7 +1097,12 @@ final class BandModel: ObservableObject {
                 pairRoute = .none
                 return
             }
-            if isIdentityRejection(failure) {
+            if pairReconnectOnly || failure is BandLinkUnavailable {
+                pairRoute = .none
+                // A genuine rejection ends this retry. Allow an explicit new pair run
+                // instead of trapping the user in reconnect or silently re-enrolling.
+                failPair(failure.localizedDescription, at: isIdentityRejection(failure) ? .find : .ready)
+            } else if isIdentityRejection(failure) {
                 if pairAttempts < 2 {
                     // One rejection can be a flake; the retry drops the
                     // stored identity. A second rejection means the band
@@ -1107,6 +1117,14 @@ final class BandModel: ObservableObject {
             }
         case .enrolling:
             if enrollmentStage == .login { return } // waiting for a sign-in
+            // During enrollment, link setup is reached only after the new key was
+            // stored and both sides completed trust. Preserve it for plain reconnect.
+            if let failure = failure as? BandLinkUnavailable {
+                refreshIdentity()
+                pairRoute = .none
+                failPair(failure.localizedDescription, at: .ready)
+                return
+            }
             if pendingRelogin {
                 pendingRelogin = false
                 enrollmentStage = .login

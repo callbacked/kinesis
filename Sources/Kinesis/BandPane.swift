@@ -162,7 +162,7 @@ struct BandPane: View {
                     } else if let symbol = action.symbol {
                         Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
                     }
-                    Text(action == .pair && model.pairFailure != nil ? "try again" : action.title)
+                    Text(action == .pair && model.pairFailure != nil ? model.pairing.buttonTitle : action.title)
                         .contentTransition(.opacity)
                 }
             }

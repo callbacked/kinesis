@@ -18,7 +18,8 @@ private struct EnrolledPeer {
     let bandChallenge = Data(0..<16)
     let bandSeed = Data(0..<32)
 
-    init(bandKeyInRecord: Bool = true) throws {
+    init(bandKeyInRecord: Bool = true, newerFirmware: Bool = false) throws {
+        let scheme: UInt64 = newerFirmware ? 26 : 3
         appKey = P256.Signing.PrivateKey()
         bandKey = P256.Signing.PrivateKey()
         session = try BandSession(enrollment: BandEnrollmentIdentity(
@@ -31,22 +32,24 @@ private struct EnrolledPeer {
         bandPoint = Data(transport.publicKey.x963Representation.dropFirst())
         let iv = Data(16..<32)
         let peerRequest = try BandWire.frame(channel: 0x8001, words: [0x81000005, 0x02000001], payload:
-            BandWire.field(1, bandPoint) + BandWire.field(2, bandChallenge) + BandWire.field(3, 0) + BandWire.field(4, 3))
+            BandWire.field(1, bandPoint) + BandWire.field(2, bandChallenge) + BandWire.field(3, 0) + BandWire.field(4, newerFirmware ? 27 : 3))
         let peerEnable = try BandWire.frame(channel: 1, words: [0x02000002], payload:
             BandWire.field(1, bandPoint) + BandWire.field(2, bandSeed) + BandWire.field(3, iv)
-            + BandWire.field(4, 42) + BandWire.field(5, 3))
+            + BandWire.field(4, 42) + BandWire.field(5, scheme))
         var output = Data()
         for byte in peerRequest + peerEnable {
             output += try session.feed(Data([byte]), at: 100).outgoing
         }
         let size = Int(output.be16(0) & 0x7fff) + 4
         let enable = try ProtoFields(Data(output[8..<size]))
+        #expect(try enable.integer(5) == scheme)
+        datax.alwaysPadded = newerFirmware
         let localKey = try P256.KeyAgreement.PublicKey(x963Representation: Data([4]) + hostPoint)
         let secret = try transport.sharedSecretFromKeyAgreement(with: localKey).withUnsafeBytes { Data($0) }
-        sender = AirShieldCipher(keys: try AirShieldKeys(secret: secret, challenge: hostChallenge, seed: bandSeed),
+        sender = AirShieldCipher(keys: try AirShieldKeys(secret: secret, challenge: hostChallenge, seed: bandSeed, scheme: scheme),
             iv: iv, counter: 42)
         receiver = AirShieldReceiver(cipher: AirShieldCipher(keys: try AirShieldKeys(secret: secret,
-            challenge: bandChallenge, seed: try enable.bytes(2)), iv: try enable.bytes(3),
+            challenge: bandChallenge, seed: try enable.bytes(2), scheme: scheme), iv: try enable.bytes(3),
             counter: UInt32(try enable.integer(4))))
         var frames: [DataXFrame] = []
         for plain in try receiver.feed(Data(output.dropFirst(size))) { frames += try datax.feed(plain) }
@@ -90,6 +93,43 @@ private struct EnrolledPeer {
     }
 }
 
+@Test(arguments: [Data(), BandWire.field(1, 0), BandWire.field(1, Data([1]))])
+func invalidLinkStatusAfterTrustDoesNotStartStreams(status: Data) throws {
+    var peer = try EnrolledPeer(newerFirmware: true)
+    _ = try peer.send(try peer.result(0x03001000))
+    _ = try peer.send(try peer.proof())
+    let response = try BandWire.frame(channel: 0x8001, words: [0x02001000],
+        payload: status + BandWire.field(2, Data(repeating: 1, count: 16)))
+    if status.isEmpty {
+        #expect(throws: BandLinkUnavailable.self) { try peer.send(response) }
+    } else {
+        #expect(throws: BandProtocolError.self) { try peer.send(response) }
+    }
+    #expect(!peer.session.streamsEnabled)
+}
+
+@Test func newerFirmwareReconnectsWithTaggedChannelsAndStartsInput() throws {
+    var peer = try EnrolledPeer(newerFirmware: true)
+    let result = try peer.send(try BandWire.frame(channel: 0x1c02, words: [0x03001000]))
+    #expect(result.isEmpty)
+    let proof = try peer.proof()
+    let responses = try peer.send(try BandWire.frame(channel: 0x9c02, words: [0x81000024, 0x02001001],
+        payload: Data(proof.dropFirst(12))))
+    #expect(responses.map(\.channel) == [0x1c02, 0x8001])
+    let info = try peer.send(try BandWire.frame(channel: 0x9c01, words: [0x02001000],
+        payload: BandWire.field(1, 1) + BandWire.field(2, Data(repeating: 1, count: 16))))
+    #expect(info.map(\.channel) == [0x8003])
+    let setup = try peer.send(try BandWire.frame(channel: 0x1c03, words: [0x02000315],
+        payload: BandWire.field(1, 1) + BandWire.field(2, 1) + BandWire.field(4, Data())))
+    #expect(setup.map(\.channel) == [0x8005, 0x8005, 0x8006, 0x8006])
+    #expect(setup.last?.payload == BandWire.field(1, 1 << 20) + BandWire.field(5, BandWire.field(6, 2)))
+    let flags = BandWire.field(3, 1) + BandWire.field(6, 1) + BandWire.field(8, 1)
+    let response = try peer.send(try BandWire.frame(channel: 0x1c05, words: [0x02000315],
+        payload: BandWire.field(1, 3) + BandWire.field(2, 1) + BandWire.field(5, flags)))
+    #expect(response.isEmpty)
+    #expect(peer.session.streamsEnabled)
+}
+
 @Test(arguments: [false, true])
 func enrolledStartupVerifiesBothTrustDirectionsBeforeLinkSetup(proofFirst: Bool) throws {
     var peer = try EnrolledPeer()
@@ -122,7 +162,7 @@ func enrolledStartupVerifiesBothTrustDirectionsBeforeLinkSetup(proofFirst: Bool)
     #expect(endAck.first?.channel == 0x8003)
     let info = try peer.send(try BandWire.frame(channel: 3, words: [0x02000315],
         payload: BandWire.field(1, 1) + BandWire.field(2, 1) + BandWire.field(4, Data())))
-    #expect(info.map(\.channel) == [0x8005, 0x8005, 0x8006])
+    #expect(info.map(\.channel) == [0x8005, 0x8005, 0x8006, 0x8006])
     let flags = BandWire.field(3, 1) + BandWire.field(6, 1) + BandWire.field(8, 1)
     let enabled = try peer.send(try BandWire.frame(channel: 5, words: [0x02000315],
         payload: BandWire.field(1, 3) + BandWire.field(2, 1) + BandWire.field(5, flags)))

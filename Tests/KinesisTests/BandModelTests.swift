@@ -1198,6 +1198,33 @@ private struct FakePairClient: BandPairClient {
     }
 }
 
+@Test @MainActor func missingLinkStatusAfterClaimRetriesOnlyTheConnection() async throws {
+    let defaults = MemoryDefaults()
+    let band = BandDevice(address: "busy-test-band", name: "Meta Band")
+    defaults.set(try JSONEncoder().encode(band), forKey: "band")
+    let connection = RecordedConnection()
+    let store = SavedSessionStore()
+    store.saved = MetaSession(accessToken: "test", userID: "7")
+    let model = BandModel(defaults: defaults, connection: connection, controls: RecordingControls(),
+                          pairClient: { _ in FakePairClient() }, sessionStore: store, clock: { 100 })
+    model.pairBand()
+    connection.send(.ceremonyStage("establishing trust"))
+    connection.finish(error: BandLinkUnavailable())
+    #expect(model.pairing.failed == .ready && model.pairing.completed.contains(.claim))
+    #expect(model.pairing.detail.contains("another device"))
+    #expect(model.pairing.buttonTitle == "reconnect")
+    model.pairBand()
+    #expect(model.pairing.current == .ready)
+    connection.finish(error: BandLinkUnavailable())
+    #expect(model.pairing.reconnectOnly)
+    model.pairBand()
+    connection.finish(error: BandIdentityMismatchError("identity rejected"))
+    #expect(!model.pairInProgress)
+    #expect(!model.pairing.reconnectOnly)
+    #expect(connection.requests == ["enroll busy-test-band", "connect busy-test-band", "connect busy-test-band"])
+    await model.shutdown()
+}
+
 @Test @MainActor func pairBandRunsLoginCeremonyReconnectAndDoneForAnUnclaimedBand() async throws {
     let defaults = MemoryDefaults()
     let remembered = BandDevice(address: "test-band", name: "Meta Band")

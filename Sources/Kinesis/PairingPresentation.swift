@@ -30,6 +30,7 @@ struct PairingInput: Equatable {
     var awaitingSystemPairing = false
     var hasSavedSession = false
     var canPair = true
+    var hasIdentity = false
 }
 
 /// What the pairing surface shows. Pure: the same input always reads the same,
@@ -45,6 +46,7 @@ struct PairingPresentation: Equatable {
     let detail: String
     let buttonTitle: String
     let buttonEnabled: Bool
+    let reconnectOnly: Bool
     let working: Bool
     let holdHint: HoldHint
     /// 0...4 while the claim runs, for its four quiet ticks.
@@ -102,7 +104,7 @@ struct PairingPresentation: Equatable {
             detail = needsSystemPairing ? Self.systemPairingDetail : text
         case .ready?:
             headline = needsSystemPairing ? Self.systemPairingHeadline : "almost done"
-            detail = needsSystemPairing ? Self.systemPairingDetail : "reconnecting with the new key."
+            detail = needsSystemPairing ? Self.systemPairingDetail : "reconnecting with the saved key."
         case nil:
             if let failure = input.failure {
                 let missing = failed == .find && input.emptyScans > 0
@@ -111,6 +113,9 @@ struct PairingPresentation: Equatable {
             } else if input.hasRememberedBand, input.identityRejected {
                 headline = "pair it again"
                 detail = "your band stopped trusting this Mac. pairing again fixes that."
+            } else if input.hasRememberedBand && input.hasIdentity {
+                headline = "your band is paired"
+                detail = "connect using the identity saved on this Mac."
             } else if input.hasRememberedBand {
                 headline = "setup incomplete"
                 detail = "this band isn’t claimed yet. pair band to finish."
@@ -127,7 +132,8 @@ struct PairingPresentation: Equatable {
         } else {
             help = nil
         }
-        buttonTitle = working ? "pairing…" : input.failure != nil ? "try again" : "pair band"
+        reconnectOnly = failed == .ready || (input.failure == nil && input.hasIdentity && !input.identityRejected)
+        buttonTitle = working ? "pairing…" : reconnectOnly ? "reconnect" : input.failure != nil ? "try again" : "pair band"
         if input.route == .scanning { holdHint = .prompt }
         else if current == nil, input.emptyScans > 0 { holdHint = .insist }
         else { holdHint = .none }

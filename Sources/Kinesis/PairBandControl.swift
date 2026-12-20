@@ -11,7 +11,7 @@ struct PairBandControl: View {
     var body: some View {
         PairingFlowView(state: model.pairing, layout: layout, showsButton: layout == .centered,
                         idleHeadline: idleHeadline,
-                        pair: { model.pairBand() }, cancel: { model.cancelPairing() },
+                        pair: { model.pairBand(usingSavedIdentity: model.pairing.reconnectOnly) }, cancel: { model.cancelPairing() },
                         switchAccount: {
                             // Drop the sign-in that the band refused, then run again: the sheet opens.
                             model.switchMetaAccount()
